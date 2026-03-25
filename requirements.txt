@@ -1,7 +1,10 @@
-fastapi
-uvicorn[standard]
-phonenumbers
-streamlit
-requests
-pandas
-pycountry
+# Streamlit Community Cloud: https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app
+# Main file: app.py (set in the deploy UI). Leave API URL empty in the app to use bundled classification.
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+phonenumbers>=8.13.0
+streamlit>=1.29.0
+requests>=2.28.0
+pandas>=2.0.0
+pycountry>=23.0.0
+pydantic>=2.0.0

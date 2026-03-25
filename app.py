@@ -1,29 +1,65 @@
 """
-Streamlit UI for Phone Number Classification API.
-Run the FastAPI server first (e.g. python main.py), then: streamlit run app.py
+Streamlit UI for phone number classification.
+
+- Streamlit Community Cloud: leave "API base URL" empty to use bundled logic (no separate server).
+- Local + FastAPI: run `python main.py`, then set API base URL to http://localhost:8000 in the sidebar.
+- Optional: set PHONE_API_URL in app secrets (Streamlit Cloud) or environment to pre-fill the URL.
 """
 
-import streamlit as st
-import requests
+from __future__ import annotations
+
+import os
+
 import pandas as pd
+import requests
+import streamlit as st
+
+from classification import classify_phone
+
 try:
     import pycountry  # type: ignore
 except Exception:  # pragma: no cover
     pycountry = None  # type: ignore
 
-# Default API base URL when running locally
-DEFAULT_API_URL = "http://localhost:8000"
+
+def _default_api_url() -> str:
+    v = os.environ.get("PHONE_API_URL", "").strip()
+    if v:
+        return v
+    try:
+        secret = st.secrets.get("PHONE_API_URL", "")
+        if secret:
+            return str(secret).strip()
+    except Exception:
+        pass
+    return ""
 
 
-def classify_number(api_url: str, phone_number: str, region: str | None, strict_validation: bool) -> dict | None:
-    """Call the classify-number endpoint and return the JSON response or None on error."""
+def _uses_remote_api(api_url: str) -> bool:
+    return bool(api_url and api_url.strip())
+
+
+def run_classification(
+    api_url: str,
+    phone_number: str,
+    region: str | None,
+    strict_validation: bool,
+) -> dict | None:
+    """
+    Classify one number: in-process if api_url is empty, else HTTP POST to FastAPI.
+    Returns None only when remote call fails (errors are shown via st.error).
+    """
+    reg = region.strip().upper()[:2] if region and region.strip() else None
+    if not _uses_remote_api(api_url):
+        return classify_phone(phone_number.strip(), reg, strict_validation)
+
     url = f"{api_url.rstrip('/')}/classify-number"
     payload = {
         "phone_number": phone_number.strip(),
         "strict_validation": strict_validation,
     }
-    if region and region.strip():
-        payload["region"] = region.strip().upper()[:2]
+    if reg:
+        payload["region"] = reg
     try:
         r = requests.post(url, json=payload, timeout=10)
         r.raise_for_status()
@@ -33,6 +69,11 @@ def classify_number(api_url: str, phone_number: str, region: str | None, strict_
         if hasattr(e, "response") and e.response is not None and e.response.text:
             st.code(e.response.text, language="text")
         return None
+
+
+def classify_number(api_url: str, phone_number: str, region: str | None, strict_validation: bool) -> dict | None:
+    """Backward-compatible name for single-number flow."""
+    return run_classification(api_url, phone_number, region, strict_validation)
 
 
 def _to_bool(value, default: bool = False) -> bool:
@@ -110,15 +151,25 @@ def main():
     st.title("📞 Phone Number Classifier")
     st.caption("Enter a phone number and optional region to check if it's mobile or landline.")
 
-    # Optional: configure API URL (e.g. for production)
     with st.sidebar:
         st.subheader("API settings")
-        api_url = st.text_input("API base URL", value=DEFAULT_API_URL, help="Base URL of the classify-number API")
+        api_url = st.text_input(
+            "API base URL (optional)",
+            value=_default_api_url(),
+            placeholder="Empty = bundled engine (recommended on Streamlit Cloud)",
+            help=(
+                "Leave empty to classify in this app (works on share.streamlit.io without a separate server). "
+                "Set to http://localhost:8000 when running the FastAPI server locally (python main.py). "
+                "Or set PHONE_API_URL in secrets / environment to default a remote API."
+            ),
+        )
+        if not _uses_remote_api(api_url):
+            st.caption("Using bundled classification (no HTTP API).")
 
     st.subheader("CSV upload (batch)")
     st.caption(
         "Upload a CSV with columns: `phone_number`, `region` (or `country`/`country_name`), `strict_validation`. "
-        "The app will call the API for each row and let you download the updated CSV with result columns appended."
+        "Each row is classified (bundled logic or your API URL from the sidebar) and you can download the updated CSV."
     )
     uploaded = st.file_uploader("Upload CSV", type=["csv"])
 
@@ -145,8 +196,8 @@ def main():
         st.dataframe(df.head(20), use_container_width=True)
 
         if st.button("Process CSV", type="primary"):
-            session = requests.Session()
-            url = f"{api_url.rstrip('/')}/classify-number"
+            session = requests.Session() if _uses_remote_api(api_url) else None
+            remote_url = f"{api_url.rstrip('/')}/classify-number" if _uses_remote_api(api_url) else ""
 
             out_rows = []
             progress = st.progress(0)
@@ -186,14 +237,24 @@ def main():
                 }
 
                 try:
-                    r = session.post(url, json=payload, timeout=15)
-                    if r.ok:
-                        data = r.json()
+                    if session is not None:
+                        r = session.post(remote_url, json=payload, timeout=15)
+                        if r.ok:
+                            data = r.json()
+                            for k in result.keys():
+                                if k in data:
+                                    result[k] = data.get(k)
+                        else:
+                            result["error"] = f"HTTP {r.status_code}: {r.text}"
+                    else:
+                        data = classify_phone(
+                            payload["phone_number"],
+                            payload.get("region"),
+                            payload["strict_validation"],
+                        )
                         for k in result.keys():
                             if k in data:
                                 result[k] = data.get(k)
-                    else:
-                        result["error"] = f"HTTP {r.status_code}: {r.text}"
                 except requests.RequestException as e:
                     result["error"] = str(e)
 
@@ -259,7 +320,7 @@ def main():
             if not resolved_region:
                 st.warning("Could not map country name to a region code. Try a different spelling (e.g. 'United Kingdom').")
 
-        with st.spinner("Calling API…"):
+        with st.spinner("Classifying…"):
             result = classify_number(api_url, phone_number, resolved_region, strict_validation)
 
         if result is None:
@@ -287,7 +348,7 @@ def main():
             if value is not None:
                 st.text(f"{label}: {value}")
 
-        with st.expander("Raw API response"):
+        with st.expander("Raw response"):
             st.json(result)
 
 
